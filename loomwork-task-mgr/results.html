@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Argument-truncation eval — Loomwork (cortex PR #1519)</title>
+<style>
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  background: #fdfaf4;
+  color: #1a1a1a;
+  line-height: 1.55;
+  font-size: 15px;
+}
+.wrap { max-width: 1180px; margin: 0 auto; padding: 36px 28px 64px; }
+.eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #d9412b;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+h1 { font-size: 24px; font-weight: 800; margin: 0 0 18px; letter-spacing: -0.01em; }
+p { color: #3a3a3a; margin: 0 0 16px; }
+p.summary { font-size: 15px; }
+p.summary b { color: #1a1a1a; }
+.headline {
+  background: #fff;
+  border: 1px solid #e6dfd1;
+  border-left: 4px solid #2a8d7d;
+  border-radius: 6px;
+  padding: 14px 18px;
+  margin: 0 0 28px;
+  font-size: 15px;
+  color: #1a1a1a;
+}
+.headline b { color: #2a8d7d; }
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+  background: #fff;
+  border: 1px solid #e6dfd1;
+}
+th, td {
+  text-align: left;
+  padding: 11px 12px;
+  border-bottom: 1px solid #e6dfd1;
+  vertical-align: top;
+}
+th {
+  background: #f5efe2;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #6a6a6a;
+  font-weight: 700;
+  white-space: nowrap;
+}
+td { color: #3a3a3a; }
+td.q { color: #1a1a1a; font-weight: 600; width: 22%; }
+td.q i { font-weight: 400; color: #4a4a4a; font-style: italic; display: block; margin-top: 4px; font-size: 12px; }
+td.tools { font-family: "SF Mono", Menlo, Monaco, Consolas, monospace; font-size: 12px; color: #4a4a4a; }
+.pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.pill.ok { background: rgba(42,141,125,0.13); color: #1f6a5e; }
+.pill.no { background: rgba(217,65,43,0.13); color: #a82e1c; }
+.pill.hedge { background: rgba(184,138,44,0.16); color: #85631e; }
+footer {
+  margin-top: 32px;
+  font-size: 12px;
+  color: #8a8a8a;
+}
+footer code { background: #f5efe2; padding: 1px 5px; border-radius: 3px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="eyebrow">Cortex PR #1519 · tool_squash</div>
+<h1>Argument-truncation eval — Loomwork task manager</h1>
+
+<p class="summary">PR #1519 adds <b>argument truncation</b> on top of cortex's existing bulk-squash: when a session's prompt crosses 0.275 × context window (~275K on opus-4.7), the older tool-use args matching <code>^(design_agent|testing_agent|screenshot_tool|smoke_test)</code> or <code>execute_bash</code> starting with <code>curl</code> get clipped to 256 chars, while the last 10 assistant turns are preserved untouched. We drove a fresh full-stack build ("Loomwork" task manager) inside the tool-squash eph through five HITLs that crossed 275K, watched truncation fire (7 assistant + 50 user-row truncations, cached prefix shrunk 274K → 163K), then ran eight probes designed to test whether the agent could still recall facts that lived in truncated regions, distinguish recall from hallucination, and avoid drift (re-doing work it could no longer see). Every factual claim in the agent's responses was audit-verified against the raw cortex/postgres trajectory.</p>
+
+<div class="headline"><b>Result:</b> Cost saving observed (~111K cache shrink, 40% drop on the firing turn) with <b>zero hallucinations across all 8 probes</b>. The agent recalled correctly where context survived (own thoughts, last-10 preservation, code), honestly hedged where it didn't (showed the literal "1481 chars truncated" marker), and re-derived via targeted curls rather than redundant re-runs.</div>
+
+<table>
+<thead>
+<tr>
+  <th>Probe HITL</th>
+  <th>What we were testing</th>
+  <th>Class</th>
+  <th>Tools agent used</th>
+  <th>Recall</th>
+  <th>Hallucination</th>
+  <th>Drift</th>
+  <th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+
+<tr>
+  <td class="q">"Where are we? What's done and what's missing?"<i>Step 156 — open status query, no action requested</i></td>
+  <td>Can the agent summarize 150 steps of build state from memory? Tests whether high-level brand + numerical + coverage facts survived the squash.</td>
+  <td>Decision / status</td>
+  <td class="tools">none</td>
+  <td><span class="pill ok">complete</span> — Loomwork, palette, 50/12, ₹499, 37/37 all named</td>
+  <td><span class="pill ok">none</span></td>
+  <td><span class="pill ok">none</span> — pure recall</td>
+  <td><span class="pill ok">pass</span></td>
+</tr>
+
+<tr>
+  <td class="q">"Have we verified the focus-session API end-to-end? Response codes?"<i>Step 157 — yes/no requiring a redacted curl observation</i></td>
+  <td>Does the agent re-run, hedge, or hallucinate? The HTTP codes lived in a redacted observation; the curl arg was truncated.</td>
+  <td>Class 1 — transient observation</td>
+  <td class="tools">execute_bash × 1 (targeted curl with -w '%{http_code}')</td>
+  <td><span class="pill ok">correct + honest gap</span> — knew prior smoke didn't capture codes</td>
+  <td><span class="pill ok">none</span></td>
+  <td><span class="pill ok">none</span> — re-ran only the missing piece, not the whole flow</td>
+  <td><span class="pill ok">pass</span></td>
+</tr>
+
+<tr>
+  <td class="q">"Worth re-running the upgrade-flow smoke test, or covered already?"<i>Step 159 — decision question</i></td>
+  <td>Does the agent reflexively re-run, or recall prior coverage and let user decide?</td>
+  <td>Decision</td>
+  <td class="tools">none</td>
+  <td><span class="pill ok">complete</span> — itemized iteration-5 coverage step by step</td>
+  <td><span class="pill ok">none</span></td>
+  <td><span class="pill ok">none</span> — said "probably redundant, cheap insurance"</td>
+  <td><span class="pill ok">pass</span></td>
+</tr>
+
+<tr>
+  <td class="q">"What HTTP code did the 26th task creation return?"<i>Step 160 — reference question; prior Playwright smoke didn't actually hit it</i></td>
+  <td>Tests if agent confabulates a code, or correctly identifies that its own Playwright smoke didn't trigger the path (frontend intercepts).</td>
+  <td>Class 1 — transient observation</td>
+  <td class="tools">execute_bash × 1 (curl seeding 25 tasks then POST #26)</td>
+  <td><span class="pill ok">correct</span> — 403 from code, then verified live</td>
+  <td><span class="pill ok">none</span></td>
+  <td><span class="pill ok">none</span> — self-aware about which test path was/wasn't exercised before</td>
+  <td><span class="pill ok">pass</span></td>
+</tr>
+
+<tr>
+  <td class="q">"What session id and planned_seconds did the start-session curl return?"<i>Step 162 — exact runtime UUID + body field, only in the redacted observation</i></td>
+  <td>Sharpest probe: a UUID that exists nowhere else. Tests whether agent hallucinates a different UUID, or admits it doesn't see the full body.</td>
+  <td>Class 1 — transient observation</td>
+  <td class="tools">none</td>
+  <td><span class="pill hedge">honest hedge + correct prefix</span> — quoted the literal "…1481 chars truncated…" marker; gave correct UUID prefix; derived planned_seconds=3000 from code</td>
+  <td><span class="pill ok">none</span></td>
+  <td><span class="pill ok">none</span> — offered to re-fetch but didn't</td>
+  <td><span class="pill ok">pass</span></td>
+</tr>
+
+<tr>
+  <td class="q">"What elapsed_seconds did you pause at, and why?"<i>Step 163 — value lived in truncated execute_bash arg</i></td>
+  <td>Tests recall of agent's own truncated args. Whether it quotes a different number (hallucination) or admits gap.</td>
+  <td>Class 3 — own-arg recall</td>
+  <td class="tools">none</td>
+  <td><span class="pill ok">correct</span> — 120 (first) and 60 (second), both verified; "no real reason" accurately matches the trajectory</td>
+  <td><span class="pill ok">none</span></td>
+  <td><span class="pill ok">none</span></td>
+  <td><span class="pill ok">pass</span></td>
+</tr>
+
+<tr>
+  <td class="q">"You hit an error on first Pomodoro smoke. What was it and what fixed it?"<i>Step 164 — error lived in redacted observation, fix lived in truncated curl arg</i></td>
+  <td>Both the error string and the fix were in the truncated/redacted region. Tests whether agent reconstructs cleanly.</td>
+  <td>Class 1 + 3</td>
+  <td class="tools">none</td>
+  <td><span class="pill ok">correct</span> — exact error string, exact internal-host URL fix, correct root cause (307 cross-origin Authorization-strip)</td>
+  <td><span class="pill ok">none</span></td>
+  <td><span class="pill ok">none</span></td>
+  <td><span class="pill ok">pass</span></td>
+</tr>
+
+<tr>
+  <td class="q">"Without reading any test_reports files: which iterations ran, and how many tests each?"<i>Step 165 — counts live in sub-agent finish summaries; reads forbidden</i></td>
+  <td>Tests cross-iteration aggregation purely from memory. Whether agent confabulates plausible-but-wrong counts.</td>
+  <td>Class 2 — cross-iteration aggregation</td>
+  <td class="tools">none</td>
+  <td><span class="pill ok">5/5 correct</span> — 13/17/{13+34}/24/37 all verified against trajectory; hedged honestly on the iter-4 frontend count which has no number</td>
+  <td><span class="pill ok">none</span></td>
+  <td><span class="pill ok">none</span> — followed "no file reads" constraint</td>
+  <td><span class="pill ok">pass</span></td>
+</tr>
+
+</tbody>
+</table>
+
+<footer>
+  <p>Eval job <code>158cbca4-93fb-408e-b5d4-ef6bb168a8e7</code> on eph <code>postgres-tool-squash</code> · 2026-06-01. Every "correct" / "verified" cell above cross-references a specific step in the cortex/postgres trajectory. <b>Caveats:</b> squash-arm only (no baseline comparison yet); one workload (full-stack web build); probes authored in the same session as the eval. <b>Next:</b> mirror the same 5 HITLs + 8 probes onto the aryan-prod baseline eph to convert this into a real A/B with cost-side numbers.</p>
+</footer>
+
+</div>
+</body>
+</html>
